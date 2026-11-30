@@ -283,6 +283,7 @@ def _write_rewrite_obs(
     context_source: str,
     memories: List[Dict[str, Any]],
     query_sources: Dict[str, str],
+    recall_skipped: bool = False,
 ) -> None:
     """One observation-log line per flag-on search request (plan §4.4 + 9-30
     补充: per-hit source query for 扩展贡献率/漂移率 metrics)."""
@@ -310,6 +311,8 @@ def _write_rewrite_obs(
             "retries_used": rewrite_result.retries_used if rewrite_result else 0,
             "context_source": context_source,
             "rewrite_latency_ms": round(rewrite_result.latency_ms, 1) if rewrite_result else 0.0,
+            "should_recall": rewrite_result.should_recall if rewrite_result else None,
+            "recall_skipped": recall_skipped,
             "hits": hits,
         }
         _rewrite_obs_logger.info(json.dumps(record, ensure_ascii=False))
@@ -901,7 +904,7 @@ async def search_memory(request: SearchMemoryRequest):
             )
             _write_rewrite_obs(
                 request=request, rewrite_result=None, context_source=context_source,
-                memories=[], query_sources={},
+                memories=[], query_sources={}, recall_skipped=True,
             )
             return {"results": []}
         rewrite_result = await asyncio.to_thread(
@@ -916,6 +919,19 @@ async def search_memory(request: SearchMemoryRequest):
             effort=QUERY_REWRITE_REASONING_EFFORT or None,
             retries=QUERY_REWRITE_RETRIES,
         )
+        # A valid false decision is global: automatic and explicit searches both
+        # answer without memory. Missing/invalid decisions and failures still
+        # default to recall and continue through normal retrieval.
+        if not rewrite_result.should_recall:
+            logger.info(
+                f"[query-rewrite] should_recall=false, skip search: {request.query[:50]!r}"
+            )
+            _write_rewrite_obs(
+                request=request, rewrite_result=rewrite_result,
+                context_source=context_source, memories=[], query_sources={},
+                recall_skipped=True,
+            )
+            return {"results": []}
         if rewrite_result.fallback_reason:
             logger.info(
                 f"[query-rewrite] fallback ({rewrite_result.fallback_reason}), "
@@ -952,6 +968,7 @@ async def search_memory(request: SearchMemoryRequest):
     if MEMORY_FEEDBACK_EVICTION_ENABLED and activity_store is not None:
         exclude_ids = await asyncio.to_thread(activity_store.list_evicted_ids)
 
+    logger.info(f"[search] retrieval query: {search_query[:80]!r}")
     result = await asyncio.to_thread(
         search_memories,
         memory=memory,

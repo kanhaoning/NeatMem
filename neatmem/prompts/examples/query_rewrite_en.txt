@@ -1,9 +1,10 @@
-Given a user query and its recent conversation, do two things:
+Given a user query and its recent conversation, do three things:
 
-1. rephrased_query: Rewrite the query into a self-contained form using the conversation — resolve references ("这个/那个/it/that"), restore omitted subjects, expand continuations ("继续/再跑一遍/go on") into the concrete task they refer to. Return an empty string in ANY of these cases: the query is already self-contained; the conversation is empty; the conversation cannot help resolve the query. In particular, if a continuation or reference points to something NOT present in the conversation (e.g. "昨天说的那个事" with no such prior topic above), return an empty string — never restate an unresolved reference as the rewrite.
-2. expansions: 2-3 short semantic rephrasings or keyword expansions of the (rephrased or original) query, used to widen embedding retrieval coverage. This field must NEVER be empty — always produce at least 2 entries, even when rephrased_query is empty (then expand the original query).
+1. should_recall: Decide whether earlier user, project, or repository memories could help answer the query. Return false only for greetings, self-contained tasks, or general questions that do not depend on earlier conversations, user preferences, or project history. Return true for questions about prior context, user preferences, previous work, or project conventions — and whenever uncertain. Return true whenever user-specific context such as location, preferences, or prior setup could help, even when personalization is not explicitly requested. This decision is independent of whether the query needs rewriting. If should_recall is false, return an empty rephrased_query and an empty expansions list.
+2. rephrased_query: Rewrite the query into a self-contained form using the conversation — resolve references ("这个/那个/it/that"), restore omitted subjects, expand continuations ("继续/再跑一遍/go on") into the concrete task they refer to. Return an empty string in ANY of these cases: the query is already self-contained; the conversation is empty; the conversation cannot help resolve the query. In particular, if a continuation or reference points to something NOT present in the conversation (e.g. "昨天说的那个事" with no such prior topic above), return an empty string — never restate an unresolved reference as the rewrite.
+3. expansions: When should_recall is true, produce 2-3 short semantic rephrasings or keyword expansions of the (rephrased or original) query, used to widen embedding retrieval coverage. When should_recall is true, this field must NEVER be empty — always produce at least 2 entries, even when rephrased_query is empty (then expand the original query).
 
-Both fields must use the same language as the user query.
+All three fields are required. rephrased_query and expansions must use the same language as the user query.
 
 Recent conversation (may be empty):
 """
@@ -13,5 +14,4 @@ Recent conversation (may be empty):
 User query:
 """{query}"""
 
-Return strictly JSON, no other text:
-{{"rephrased_query": "...", "expansions": ["...", "..."]}}
+Call submit_query_rewrite exactly once with all three fields. Do not return plain text.

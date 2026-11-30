@@ -6,9 +6,11 @@ Plan: docs/internal-notes/20260929-query-rewrite-context-injection-plan.md
 Pipeline per search request (when QUERY_REWRITE_ENABLED):
   1. ``build_context``: recent turns (caller's source, e.g. messages.db) ->
      think-stripped, role-tagged, char-capped conversation string.
-  2. ``rewrite_query``: one LLM call -> rephrased_query (self-judging empty)
-     + expansions (post-filtered, capped).
-  3. Caller runs multi-query retrieval over dedup([final_query, *expansions]).
+  2. ``rewrite_query``: one forced tool call -> JSON arguments containing
+     should_recall + rephrased_query (self-judging empty) + expansions
+     (post-filtered, capped).
+  3. Caller skips retrieval when should_recall is false; otherwise it runs
+     multi-query retrieval over dedup([final_query, *expansions]).
 
 Design rules honored here:
 - Self-judging: no heuristics on whether to rewrite; the LLM returns an empty
@@ -45,6 +47,28 @@ CONTEXT_MAX_CHARS = 2000
 
 _PROMPT_ENV_VAR = "QUERY_REWRITE_PROMPT"
 _PROMPT_DEFAULT_FILE = "query_rewrite_en.txt"
+_REWRITE_TOOL_NAME = "submit_query_rewrite"
+_REWRITE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": _REWRITE_TOOL_NAME,
+        "description": "Submit the memory-recall decision and query rewrite.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "should_recall": {"type": "boolean"},
+                "rephrased_query": {"type": "string"},
+                "expansions": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["should_recall", "rephrased_query", "expansions"],
+            "additionalProperties": False,
+        },
+    },
+}
+_REWRITE_TOOL_CHOICE = {
+    "type": "function",
+    "function": {"name": _REWRITE_TOOL_NAME},
+}
 
 
 @dataclass(frozen=True)
@@ -66,6 +90,9 @@ class RewriteResult:
     fallback_reason: Optional[str] = None
     latency_ms: float = 0.0
     retries_used: int = 0
+    # Backend-independent memory-routing decision. Missing/invalid model output
+    # and every fallback preserve recall by default.
+    should_recall: bool = True
 
 
 def _fallback(query: str, reason: str, latency_ms: float, retries_used: int = 0) -> RewriteResult:
@@ -110,6 +137,16 @@ def _parse_json_loose(text: str) -> Dict[str, Any]:
         except json.JSONDecodeError:
             pass
     return {}
+
+
+def _extract_rewrite_response(response: Any) -> str:
+    """Return forced-tool JSON arguments, or text for compatible providers."""
+    message = response.choices[0].message
+    for call in getattr(message, "tool_calls", None) or []:
+        function = getattr(call, "function", None)
+        if getattr(function, "name", None) == _REWRITE_TOOL_NAME:
+            return getattr(function, "arguments", "") or ""
+    return extract_response_text(response) or ""
 
 
 def build_context(
@@ -206,8 +243,10 @@ def rewrite_query(
                 max_tokens=32768,
                 timeout=timeout_s,
                 effort=effort,
+                tools=[_REWRITE_TOOL],
+                tool_choice=_REWRITE_TOOL_CHOICE,
             )
-            raw = extract_response_text(resp) or ""
+            raw = _extract_rewrite_response(resp)
             break
         except BadRequestError:
             # Deterministic config/param error: retrying or silently falling
@@ -235,6 +274,19 @@ def rewrite_query(
             return _fallback(query, reason, _elapsed_ms(started), retries_used=attempt)
 
     parsed = _parse_json_loose(raw)
+    should_recall = parsed.get("should_recall", True)
+    if not isinstance(should_recall, bool):
+        should_recall = True
+    if should_recall is False:
+        # Retrieval-only fields are irrelevant for a no-recall decision. Accept
+        # the explicit boolean without requiring useful rewrite/expansion data.
+        return RewriteResult(
+            final_query=query,
+            should_recall=False,
+            fallback_reason=None,
+            latency_ms=_elapsed_ms(started),
+            retries_used=attempt,
+        )
     rephrased = str(parsed.get("rephrased_query") or "").strip()
     # Verbatim-repeat shortcut (plan §5.1 shortcut ②): a rewrite that merely
     # restates the query is treated as self-judged empty.
@@ -258,6 +310,7 @@ def rewrite_query(
         fallback_reason=None,
         latency_ms=_elapsed_ms(started),
         retries_used=attempt,
+        should_recall=should_recall,
     )
 
 

@@ -21,6 +21,18 @@ def _resp(payload: dict):
     )
 
 
+def _tool_resp(payload: dict):
+    return SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(
+            content=None,
+            tool_calls=[SimpleNamespace(function=SimpleNamespace(
+                name="submit_query_rewrite",
+                arguments=json.dumps(payload),
+            ))],
+        ))]
+    )
+
+
 def _chat_returning(payload):
     def _fn(client, model, messages, enable, **params):
         return _resp(payload)
@@ -34,6 +46,37 @@ def _chat_raising(exc):
 
 
 KW = dict(client=None, model="m", timeout_s=3, max_expansions=3)
+
+
+def test_forced_tool_call_uses_schema_and_parses_arguments():
+    captured = {}
+
+    def tool_chat(client, model, messages, enable, **params):
+        captured.update(params)
+        return _tool_resp({
+            "should_recall": True,
+            "rephrased_query": "",
+            "expansions": ["preferred test runner", "testing convention"],
+        })
+
+    result = rewrite_query(
+        "What is my preferred test runner?", "", chat_fn=tool_chat, **KW
+    )
+
+    assert captured["tool_choice"] == {
+        "type": "function",
+        "function": {"name": "submit_query_rewrite"},
+    }
+    tool = captured["tools"][0]["function"]
+    assert tool["name"] == "submit_query_rewrite"
+    assert tool["parameters"]["required"] == [
+        "should_recall", "rephrased_query", "expansions"
+    ]
+    assert tool["parameters"]["additionalProperties"] is False
+    assert result.should_recall is True
+    assert result.final_query == "What is my preferred test runner?"
+    assert result.expansions == ("preferred test runner", "testing convention")
+    assert result.fallback_reason is None
 
 
 # --- build_context ---
@@ -108,6 +151,7 @@ def test_rewrite_success_with_rephrase():
     assert result.rephrased is True
     assert result.expansions == ("后天天气预报", "后天天气")
     assert result.fallback_reason is None
+    assert result.should_recall is True
     assert result.latency_ms >= 0
 
 
@@ -124,6 +168,78 @@ def test_rewrite_self_judged_empty_keeps_original():
     assert result.rephrased is False
     assert len(result.expansions) == 2
     assert result.fallback_reason is None
+
+
+def test_should_recall_false_skips_retrieval_field_processing():
+    result = rewrite_query(
+        "那后天呢", "user: 明天天气\nassistant: 晴",
+        chat_fn=_chat_returning({
+            "should_recall": False,
+            "rephrased_query": "后天的天气怎么样",
+            "expansions": ["后天天气预报", "后天天气"],
+        }),
+        **KW,
+    )
+    assert result.should_recall is False
+    assert result.final_query == "那后天呢"
+    assert result.rephrased is False
+    assert result.expansions == ()
+    assert result.fallback_reason is None
+
+
+def test_self_contained_query_can_explicitly_recall():
+    result = rewrite_query(
+        "What is my preferred test runner?", "",
+        chat_fn=_chat_returning({
+            "should_recall": True,
+            "rephrased_query": "",
+            "expansions": ["preferred test runner", "testing convention"],
+        }),
+        **KW,
+    )
+    assert result.should_recall is True
+    assert result.rephrased is False
+    assert result.final_query == "What is my preferred test runner?"
+
+
+def test_non_boolean_should_recall_defaults_to_true():
+    result = rewrite_query(
+        "q", "",
+        chat_fn=_chat_returning({
+            "should_recall": "false",
+            "rephrased_query": "改写",
+            "expansions": ["扩展"],
+        }),
+        **KW,
+    )
+    assert result.should_recall is True
+    assert result.final_query == "改写"
+
+
+def test_false_without_retrieval_fields_is_valid_no_recall():
+    result = rewrite_query(
+        "q", "", chat_fn=_chat_returning({"should_recall": False}), **KW
+    )
+    assert result.fallback_reason is None
+    assert result.should_recall is False
+    assert result.final_query == "q"
+    assert result.expansions == ()
+
+
+def test_false_does_not_validate_irrelevant_expansion_fields():
+    result = rewrite_query(
+        "Hello", "",
+        chat_fn=_chat_returning({
+            "should_recall": False,
+            "rephrased_query": "",
+            "expansings": ["greeting", "hello"],
+        }),
+        **KW,
+    )
+    assert result.fallback_reason is None
+    assert result.should_recall is False
+    assert result.final_query == "Hello"
+    assert result.expansions == ()
 
 
 def test_rewrite_verbatim_repeat_treated_as_empty():
@@ -178,6 +294,7 @@ def test_parse_failure_falls_back():
     assert result.final_query == "q"
     assert result.expansions == ()
     assert result.fallback_reason == "parse"
+    assert result.should_recall is True
 
 
 def test_code_fenced_json_accepted():
@@ -199,6 +316,7 @@ def test_timeout_falls_back():
     )
     assert result.fallback_reason == "timeout"
     assert result.final_query == "q"
+    assert result.should_recall is True
 
 
 def test_rate_limit_falls_back():

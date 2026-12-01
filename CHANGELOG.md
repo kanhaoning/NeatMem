@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.8.6 — 2026-12-01
+
+### Added
+
+- **Global no-recall gate for query rewrite** (the existing opt-in `QUERY_REWRITE_ENABLED` path): the rewrite request now uses a forced `submit_query_rewrite` tool call whose JSON Schema carries `should_recall`, `rephrased_query`, and `expansions`. An explicit false decision returns no memories before retrieval on automatic and explicit API search paths. Missing or invalid decisions and upstream failures preserve the existing fail-open retrieval behavior. Rewrite observations now include `should_recall` and `recall_skipped`; existing text-response parsing remains available for compatible endpoints.
+
+### Verified
+
+- Repository suite: **394 passed, 19 skipped**; compilation and diff checks passed. Ruff findings were unchanged from the pre-merge backups (existing `E402`, `E731`, and `F401` findings only).
+- 71 targeted tests and 21 real-server checks passed, including proof that explicit false decisions without `run_id` return no memories without entering retrieval, while true decisions and failure fallbacks still retrieve.
+- Full 10-conversation LOCOMO top-50 evaluation with low answer/rewrite effort and a temporary 10-second rewrite timeout completed 1,986 answers and 1,540 judged questions. The global gate scored **90.06%**, versus **91.36%** for the reused-DB baseline (**-1.30 percentage points**), with 240/3,972 searches skipped. Mean full search latency increased from **0.375s to 3.766s**. This is a measured accuracy/latency tradeoff, not a score improvement; the feature remains disabled by default.
+
 ## 0.8.5 — 2026-11-23
 
 ### Added

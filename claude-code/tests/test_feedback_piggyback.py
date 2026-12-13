@@ -38,6 +38,12 @@ def isolated_env(tmp_path, monkeypatch):
         "NEATMEM_RESOLVED_USER_ID",
         "NEATMEM_API_URL",
         "CLAUDE_PLUGIN_OPTION_USER_ID",
+        "PLUGIN_OPTION_TOP_K",
+        "CLAUDE_PLUGIN_OPTION_TOP_K",
+        "NEATMEM_CODE_USER_SEARCH_TOP_K",
+        "NEATMEM_CODE_TOP_K",
+        "NEATMEM_CODE_MIDTASK_REMINDER_SEARCH_TOP_K",
+        "NEATMEM_CODE_MIDTASK_REMINDER_TOP_K",
     ):
         monkeypatch.delenv(name, raising=False)
     memory_core._resolve_repo_cached.cache_clear()
@@ -226,6 +232,42 @@ def test_prompt_memory_output_records_injected_ids(isolated_env, monkeypatch):
         "memory_ids": ["memory-1", "memory-2"],
         "source": "user_prompt",
     }
+
+
+def test_prompt_feedback_excludes_memories_outside_context_budget(isolated_env, monkeypatch):
+    monkeypatch.setenv("NEATMEM_API_KEY", "test-key")
+    monkeypatch.setenv("NEATMEM_CODE_MAX_CONTEXT_CHARS", "1000")
+    import hook_runner
+
+    store = memory_core.EvidenceStore()
+    results = [
+        {"id": "memory-1", "memory": "a" * 700, "score": 0.9},
+        {"id": "memory-2", "memory": "b" * 700, "score": 0.8},
+    ]
+    with (
+        patch.object(memory_core, "resolve_repo", return_value=repo()),
+        patch.object(
+            memory_core, "_request_json", return_value=({"results": results}, 100, 200)
+        ),
+    ):
+        output = hook_runner.prompt_memory_output(
+            store, {"session_id": "s1", "cwd": "/tmp/repo", "prompt": "the question"}
+        )
+
+    context = output["hookSpecificOutput"]["additionalContext"]
+    assert "a" * 700 in context
+    assert "b" * 700 not in context
+    row = store.conn.execute(
+        "SELECT payload_json FROM events WHERE kind = 'user_prompt'"
+    ).fetchone()
+    payload = json.loads(row["payload_json"])
+    assert payload["injection"]["memory_ids"] == ["memory-1"]
+    injected_ids = {
+        row["memory_id"]
+        for row in store.conn.execute("SELECT memory_id FROM retrievals")
+    }
+    assert injected_ids == {"memory-1"}
+    store.close()
 
 
 def test_prompt_memory_output_records_event_without_injection_on_empty(isolated_env, monkeypatch):

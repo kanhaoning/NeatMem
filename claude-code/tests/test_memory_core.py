@@ -38,6 +38,15 @@ def isolated_env(tmp_path, monkeypatch):
     monkeypatch.delenv("NEATMEM_RESOLVED_USER_ID", raising=False)
     monkeypatch.delenv("NEATMEM_API_URL", raising=False)
     monkeypatch.delenv("CLAUDE_PLUGIN_OPTION_USER_ID", raising=False)
+    for name in (
+        "PLUGIN_OPTION_TOP_K",
+        "CLAUDE_PLUGIN_OPTION_TOP_K",
+        "NEATMEM_CODE_USER_SEARCH_TOP_K",
+        "NEATMEM_CODE_TOP_K",
+        "NEATMEM_CODE_MIDTASK_REMINDER_SEARCH_TOP_K",
+        "NEATMEM_CODE_MIDTASK_REMINDER_TOP_K",
+    ):
+        monkeypatch.delenv(name, raising=False)
     memory_core._resolve_repo_cached.cache_clear()
     return tmp_path
 
@@ -2014,6 +2023,7 @@ def test_search_is_repo_scoped_and_does_not_reinject_seen_results(
         first_result = memory_core.search_memories(
             store, repo(), "s1", "Where is ODS serialization implemented?"
         )
+        store.mark_injected("s1", repo().identity, first_result.memories)
         second_result = memory_core.search_memories(
             store, repo(), "s1", "Where is ODS serialization implemented?"
         )
@@ -2023,15 +2033,16 @@ def test_search_is_repo_scoped_and_does_not_reinject_seen_results(
         "raw-episode",
         "memory-1",
         "lower-score",
+        "missing-score",
     ]
     rendered = memory_core.format_context(first)
     assert "[durable_candidate]" not in rendered
     assert "2. The ODS serializer is in src/ods.py." in rendered
     assert second_result.memories == []
-    assert second_result.already_shown_count == 3
-    assert set(captured_payloads[0]) == {"query", "filters", "top_k", "run_id"}
+    assert second_result.already_shown_count == 4
+    assert set(captured_payloads[0]) == {"query", "filters", "run_id"}
     assert captured_payloads[0]["filters"] == {"agent_id": "code-example"}
-    assert captured_payloads[0]["top_k"] == 3
+    assert "top_k" not in captured_payloads[0]
     retrieval = store.conn.execute(
         "SELECT rank, score, memory_text, context_chars FROM retrievals "
         "WHERE memory_id = 'memory-1'"
@@ -2042,7 +2053,7 @@ def test_search_is_repo_scoped_and_does_not_reinject_seen_results(
         "memory_text": "The ODS serializer is in src/ods.py.",
         "context_chars": 36,
     }
-    assert store.conn.execute("SELECT COUNT(*) FROM retrievals").fetchone()[0] == 3
+    assert store.conn.execute("SELECT COUNT(*) FROM retrievals").fetchone()[0] == 4
     store.close()
 
 
@@ -2244,6 +2255,55 @@ def test_plugin_top_k_option_does_not_enable_threshold_or_reranking(
     assert payload["run_id"] == "s1"
     assert set(payload) == {"query", "filters", "top_k", "run_id"}
     store.close()
+
+
+def test_user_search_top_k_is_optional_and_honors_legacy_alias(isolated_env, monkeypatch):
+    assert memory_core.user_search_top_k() is None
+
+    monkeypatch.setenv("NEATMEM_CODE_TOP_K", "5")
+    assert memory_core.user_search_top_k() == 5
+
+    monkeypatch.setenv("NEATMEM_CODE_USER_SEARCH_TOP_K", "8")
+    assert memory_core.user_search_top_k() == 8
+
+    monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_TOP_K", "9")
+    assert memory_core.user_search_top_k() == 9
+
+
+def test_explicit_top_k_above_20_is_not_capped_or_doubled(isolated_env, monkeypatch):
+    store = memory_core.EvidenceStore()
+    with patch.object(
+        memory_core,
+        "_request_json",
+        return_value=({"results": []}, 100, 20),
+    ) as request:
+        memory_core.search_memories(
+            store,
+            repo(),
+            "s1",
+            "Retrieve the requested number of memories",
+            top_k=50,
+            operation="prompt-search",
+        )
+
+    assert request.call_args.args[2]["top_k"] == 50
+    store.close()
+
+
+def test_midtask_top_k_rename_alias_and_no_maximum(monkeypatch):
+    monkeypatch.delenv("NEATMEM_CODE_MIDTASK_REMINDER_SEARCH_TOP_K", raising=False)
+    monkeypatch.delenv("NEATMEM_CODE_MIDTASK_REMINDER_TOP_K", raising=False)
+    assert memory_core.midtask_reminder_top_k() == 3
+
+    monkeypatch.setenv("NEATMEM_CODE_MIDTASK_REMINDER_TOP_K", "5")
+    assert memory_core.midtask_reminder_top_k() == 5
+
+    monkeypatch.setenv("NEATMEM_CODE_MIDTASK_REMINDER_SEARCH_TOP_K", "7")
+    assert memory_core.midtask_reminder_top_k() == 7
+
+    monkeypatch.delenv("NEATMEM_CODE_MIDTASK_REMINDER_SEARCH_TOP_K")
+    monkeypatch.setenv("NEATMEM_CODE_MIDTASK_REMINDER_TOP_K", "50")
+    assert memory_core.midtask_reminder_top_k() == 50
 
 
 def test_search_retries_one_transient_network_failure(isolated_env, monkeypatch):
@@ -2459,11 +2519,21 @@ def test_mcp_tool_contract_is_small_and_read_only():
     }
     assert tool["inputSchema"]["required"] == ["query"]
     assert tool["inputSchema"]["properties"]["top_k"]["minimum"] == 1
-    assert tool["inputSchema"]["properties"]["top_k"]["maximum"] == 20
+    assert "maximum" not in tool["inputSchema"]["properties"]["top_k"]
     assert tool["inputSchema"]["properties"]["scope"]["enum"] == ["repo", "mine"]
     assert tool["annotations"]["readOnlyHint"] is True
     assert tool["annotations"]["idempotentHint"] is True
     assert "Claude" not in tool["description"]
+    assert mcp_server._validate_arguments({"query": "parser", "top_k": 50})[1] == 50
+
+
+def test_plugin_top_k_option_is_an_optional_override():
+    option = json.loads(
+        (PLUGIN_ROOT / ".claude-plugin" / "plugin.json").read_text()
+    )["userConfig"]["top_k"]
+    assert option["min"] == 1
+    assert "default" not in option
+    assert "max" not in option
 
 
 def test_plugin_mcp_config_starts_the_local_server():
@@ -2606,8 +2676,8 @@ def test_mcp_tool_uses_codex_workspace_metadata(isolated_env):
     "arguments, message",
     [
         ({"query": ""}, "non-empty"),
-        ({"query": "parser", "top_k": 0}, "1 to 20"),
-        ({"query": "parser", "top_k": True}, "1 to 20"),
+        ({"query": "parser", "top_k": 0}, "positive integer"),
+        ({"query": "parser", "top_k": True}, "positive integer"),
         ({"query": "parser", "category": "other"}, "Unknown search argument"),
         ({"query": "parser", "threshold": 0.5}, "Unknown search argument"),
         ({"query": "parser", "run_id": " "}, "run_id must be a non-empty string"),
@@ -2943,9 +3013,7 @@ def test_post_tool_hook_is_silent_after_recording_output(isolated_env):
     assert result.stdout == ""
 
 
-def test_first_user_prompt_searches_verbatim_and_returns_five_memories(
-    isolated_env, monkeypatch
-):
+def test_first_user_prompt_uses_server_default_top_k(isolated_env, monkeypatch):
     monkeypatch.setenv("NEATMEM_API_KEY", "m0-test-key")
     store = memory_core.EvidenceStore()
     prompt = (
@@ -2979,24 +3047,50 @@ def test_first_user_prompt_searches_verbatim_and_returns_five_memories(
 
     payload = request.call_args.args[2]
     assert payload["query"] == prompt
-    # Delay is active for prompt-search: over-fetch 2x to absorb filtering.
-    assert payload["top_k"] == 10
+    assert "top_k" not in payload
     assert payload["run_id"] == "s1"
-    assert set(payload) == {"query", "filters", "top_k", "run_id"}
+    assert set(payload) == {"query", "filters", "run_id"}
     banner = output["systemMessage"]
-    assert banner.startswith("NeatMem recalled 5 memories\n- ")
+    assert banner.startswith("NeatMem recalled 6 memories\n- ")
     assert "Repository fact 1." in banner
     context = output["hookSpecificOutput"]["additionalContext"]
     assert context.startswith(
         "NeatMem found these relevant memories from earlier work in this repository:\n"
     )
     assert "Repository fact 1." in context
-    assert "Repository fact 5." in context
-    assert "Repository fact 6." not in context
+    assert "Repository fact 6." in context
     operation = store.conn.execute(
         "SELECT operation, item_count FROM operations"
     ).fetchone()
-    assert dict(operation) == {"operation": "prompt-search", "item_count": 5}
+    assert dict(operation) == {"operation": "prompt-search", "item_count": 6}
+    store.close()
+
+
+def test_prompt_forwards_user_search_top_k(isolated_env, monkeypatch):
+    monkeypatch.setenv("NEATMEM_API_KEY", "m0-test-key")
+    monkeypatch.setenv("NEATMEM_CODE_USER_SEARCH_TOP_K", "8")
+    store = memory_core.EvidenceStore()
+
+    import hook_runner
+
+    with (
+        patch.object(memory_core, "resolve_repo", return_value=repo()),
+        patch.object(
+            memory_core,
+            "_request_json",
+            return_value=({"results": []}, 100, 20),
+        ) as request,
+    ):
+        hook_runner.prompt_memory_output(
+            store,
+            {
+                "session_id": "s1",
+                "cwd": "/tmp/repo",
+                "prompt": "Where is the parser implemented?",
+            },
+        )
+
+    assert request.call_args.args[2]["top_k"] == 8
     store.close()
 
 
@@ -3298,9 +3392,9 @@ def test_manual_search_remains_available_after_automatic_search(
 
     assert [memory["id"] for memory in result.memories] == ["manual-memory"]
     assert request.call_count == 2
-    # prompt-search over-fetches 2x; explicit search does not.
-    assert request.call_args_list[0].args[2]["top_k"] == 10
-    assert request.call_args_list[1].args[2]["top_k"] == 3
+    # Both searches omit top_k when no override is configured.
+    assert "top_k" not in request.call_args_list[0].args[2]
+    assert "top_k" not in request.call_args_list[1].args[2]
     store.close()
 
 
@@ -3686,6 +3780,7 @@ def test_plugin_entrypoints_share_explicit_claude_data_dir(tmp_path, monkeypatch
             "Where does Mem0 store the plugin evidence database?",
         )
     assert len(result.memories) == 1
+    store.mark_injected("shared-session", repo_context.identity, result.memories)
     store.close()
 
     env = os.environ.copy()
@@ -4477,7 +4572,7 @@ def test_results_are_ranked_by_score_alone():
     with patch.object(
         memory_core,
         "_request_json_with_network_retry",
-        return_value=({"results": results}, 0, 0),
+        return_value=({"results": results[:2]}, 0, 0),
     ), patch.dict(os.environ, {"NEATMEM_API_KEY": "test-key"}):
         found = memory_core.search_memories(None, repo(), None, "q", top_k=2)
 
@@ -4819,7 +4914,7 @@ def test_delay_invalid_policy_falls_back_to_default(isolated_env, monkeypatch):
     store.close()
 
 
-def test_delay_overfetch_returns_remaining_after_filtering(
+def test_delay_returns_remaining_after_filtering(
     isolated_env, monkeypatch
 ):
     store = memory_core.EvidenceStore()
@@ -4838,8 +4933,8 @@ def test_delay_overfetch_returns_remaining_after_filtering(
             store, repo(), "s1", "a query long enough to pass",
             top_k=5, operation="prompt-search",
         )
-    # over-fetch requested 10, delay dropped 3 fresh, 2 old survive
-    assert request.call_args.args[2]["top_k"] == 10
+    # Explicit top_k is forwarded unchanged; delay dropped 3 fresh, 2 old survive.
+    assert request.call_args.args[2]["top_k"] == 5
     assert sorted(m["id"] for m in result.memories) == ["old-0", "old-1"]
     suppressed = store.conn.execute(
         "SELECT item_count FROM operations WHERE operation='delay-suppressed'"

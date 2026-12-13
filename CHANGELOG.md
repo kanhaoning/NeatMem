@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.8.7 — 2026-12-13
+
+### Added
+
+- **Configurable server search default**: `SEARCH_TOP_K` (default 20) sets the number of memories returned when a search request omits `top_k`. Explicit request values continue to override the server default. The existing `GRAPH_SEARCH_TOP_K` setting remains independent.
+
+### Verified
+
+- Repository suite: **396 passed, 19 skipped**. Python compilation and diff checks passed.
+
+## claude-code plugin 0.6.4 — 2026-12-13
+
+### Added
+
+- **Optional user-search override**: `NEATMEM_CODE_USER_SEARCH_TOP_K` (unset by default) forwards an explicit result limit for automatic prompt and manual searches. `NEATMEM_CODE_TOP_K` remains a compatibility alias, and the plugin form option is now optional rather than supplying an implicit default of 3.
+- **Mid-task setting rename**: `NEATMEM_CODE_MIDTASK_REMINDER_SEARCH_TOP_K` is the canonical name, with `NEATMEM_CODE_MIDTASK_REMINDER_TOP_K` retained as an alias and the default kept at 3.
+
+### Changed
+
+- Automatic prompt search now omits `top_k` when no user override is configured, allowing the server's `SEARCH_TOP_K` to apply instead of the previous hardcoded 5. Manual searches without an explicit value also use the server default.
+- Explicit values are forwarded unchanged: the hardcoded maximum of 20, 2× request multiplier, and client-side numeric response trimming have been removed.
+
+### Fixed
+
+- Injection reporting now covers only memories actually included in the emitted context. Memories removed by recent/already-shown filtering or omitted by the character budget are not marked or reported as injected.
+
+### Verified
+
+- Claude Code plugin suite: **236 passed**. Plugin JSON validation and diff checks passed.
+
 ## 0.8.6 — 2026-12-01
 
 ### Added

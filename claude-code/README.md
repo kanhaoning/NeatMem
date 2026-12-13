@@ -45,16 +45,18 @@ Defaults work out of the box (server `localhost:8790`, your OS account as user).
 | `api_key` | `NEATMEM_API_KEY` | empty | Only when the server sits behind an authenticating proxy; form values are stored in the system credential store |
 | `user_id` | `NEATMEM_USER_ID` | OS account | Stable ID to share memories across machines |
 | `search_scope` | — | `repo` | `repo`: repository-shared plus your own memories; `mine`: only yours |
-| `top_k` | — | 3 | Max memories returned per manual search |
+| `top_k` | `NEATMEM_CODE_USER_SEARCH_TOP_K` | unset (use server default) | Optional maximum number of memories for automatic prompt and manual searches |
 | `max_context_chars` | — | 4000 | Max injected memory characters per search |
 | `recall_banner` | `NEATMEM_CODE_RECALL_BANNER` | `true` | Show a short notice in the conversation whenever memories are injected (set to `false`/`0` to hide it) |
 | — | `NEATMEM_CODE_MIDTASK_REMINDER_ENABLED` | unset (off) | Enable mid-task injections: during long tool runs, search and inject relevant memories roughly every `MIDTASK_REMINDER_TOKENS` of new context |
 | — | `NEATMEM_CODE_MIDTASK_REMINDER_TOKENS` | 8192 | How much new context (estimated tokens) accumulates between mid-task injections |
-| — | `NEATMEM_CODE_MIDTASK_REMINDER_TOP_K` | 3 | Max memories per mid-task injection |
+| — | `NEATMEM_CODE_MIDTASK_REMINDER_SEARCH_TOP_K` | 3 | Max memories per mid-task injection |
 | — | `NEATMEM_CODE_MIDTASK_REMINDER_RECALL_THRESHOLD` | unset (no gate) | Minimum relevance score (0–1) a mid-task hit must clear to be injected, e.g. `0.5`; unset keeps every search hit |
 | — | `NEATMEM_CODE_RECENT_MEMORY_DELAY_SECONDS` | 1800 | Local override for the server policy below |
 | — | `NEATMEM_CODE_SEARCH_TIMEOUT` | 5 | HTTP timeout (seconds) for automatic prompt-search calls |
 | — | `NEATMEM_CODE_PER_TURN_FORWARD` | unset | Emergency kill-switch: `0` force-disables per-turn forwarding even when the server policy enables it |
+
+The server's `SEARCH_TOP_K` (default 20) applies when no user-search override is set. Explicit values are forwarded unchanged, without a 20-item cap or 2× multiplier. `NEATMEM_CODE_TOP_K` and `NEATMEM_CODE_MIDTASK_REMINDER_TOP_K` remain supported as compatibility aliases for the renamed settings above.
 
 `NEATMEM_ENABLED=0 claude` disables capture and injection for a single session (MCP tools stay available). `/neatmem:pause` disables persistently across sessions until `/neatmem:unpause`.
 

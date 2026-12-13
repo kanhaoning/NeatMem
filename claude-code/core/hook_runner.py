@@ -24,7 +24,6 @@ from memory_core import (
     data_dir,
     detached_process_kwargs,
     fetch_client_policy,
-    format_context,
     forward_turn,
     inject_timing,
     injection_payload,
@@ -39,6 +38,7 @@ from memory_core import (
     redact,
     search_memories,
     search_timeout_seconds,
+    select_context,
     write_last_recall,
 )
 
@@ -104,35 +104,39 @@ def prompt_memory_output(store: EvidenceStore, hook_input: dict) -> dict:
         else:
             result = search_memories(
                 store, repo, session_id, bounded(prompt, 6000),
-                top_k=5, operation="prompt-search", timeout=search_timeout_seconds(),
+                operation="prompt-search", timeout=search_timeout_seconds(),
             )
-            if not result.memories:
+            context, injected_memories = select_context(
+                result.memories,
+                "NeatMem found these relevant memories from earlier work in this repository:",
+            )
+            if not injected_memories:
+                skipped = None if result.succeeded else "search failed (see operations log)"
+                if result.succeeded and result.memories:
+                    skipped = "no memories fit the context budget"
                 write_last_recall(
                     operation="prompt-search",
                     session_id=session_id,
                     query=prompt,
                     memories=[],
-                    skipped=None if result.succeeded else "search failed (see operations log)",
+                    skipped=skipped,
                 )
             else:
+                store.mark_injected(session_id, repo.identity, injected_memories)
                 write_last_recall(
                     operation="prompt-search",
                     session_id=session_id,
                     query=prompt,
-                    memories=result.memories,
+                    memories=injected_memories,
                 )
-                injection = injection_payload(result.memories, "user_prompt")
-                context = format_context(
-                    result.memories,
-                    "NeatMem found these relevant memories from earlier work in this repository:",
-                )
+                injection = injection_payload(injected_memories, "user_prompt")
                 output = {
                     "hookSpecificOutput": {
                         "hookEventName": "UserPromptSubmit",
                         "additionalContext": context,
                     },
                 }
-                banner = recall_banner(result.memories)
+                banner = recall_banner(injected_memories)
                 if banner:
                     output["systemMessage"] = banner
     record_user_prompt(store, hook_input, injection=injection)

@@ -48,6 +48,7 @@ from neatmem.config import (
     ENTITY_STORE_BACKEND,
     ENABLE_GRAPH,
     GRAPH_SEARCH_TOP_K,
+    SEARCH_TOP_K,
     LLM_API_KEY,
     LLM_BASE_URL,
     MESSAGE_BATCHING_ENABLED,
@@ -518,7 +519,7 @@ class AddMemoryRequest(BaseModel):
 
 class SearchMemoryRequest(BaseModel):
     query: str
-    top_k: int = 20  # 对齐 mem0 默认值（memory/main.py:1247）
+    top_k: int = SEARCH_TOP_K
     threshold: float = 0.1
     filters: Optional[Dict[str, Any]] = None
     rerank: Optional[bool] = None  # None=跟全局开关, True/False=强制

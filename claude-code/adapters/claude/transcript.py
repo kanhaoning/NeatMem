@@ -17,7 +17,6 @@ from memory_core import (  # noqa: E402
     RepoContext,
     _session_id,
     bounded,
-    format_context,
     inject_timing,
     injection_payload,
     recall_banner,
@@ -30,6 +29,7 @@ from memory_core import (  # noqa: E402
     redact,
     search_memories,
     search_timeout_seconds,
+    select_context,
     write_last_recall,
 )
 
@@ -398,19 +398,22 @@ def midtask_reminder_after_tool(store: EvidenceStore, hook_input: dict[str, Any]
         timeout=search_timeout_seconds(),
         threshold=midtask_reminder_recall_threshold(),
     )
+    context, injected_memories = select_context(
+        result.memories,
+        "NeatMem found these memories relevant to your current step:",
+    )
+    skipped = None if result.succeeded else "search failed (see operations log)"
+    if result.succeeded and result.memories and not injected_memories:
+        skipped = "no memories fit the context budget"
+    if injected_memories:
+        store.mark_injected(session_id, repo.identity, injected_memories)
     write_last_recall(
         operation="midtask-reminder",
         session_id=session_id,
         query=query,
-        memories=result.memories,
-        skipped=None if result.succeeded else "search failed (see operations log)",
+        memories=injected_memories,
+        skipped=skipped,
     )
-    context = ""
-    if result.memories:
-        context = format_context(
-            result.memories,
-            "NeatMem found these memories relevant to your current step:",
-        )
     # Reset the watermark whether or not the search returned anything —
     # spacing searches is the point. Count this injection toward the next
     # window so the injected bytes cannot accelerate the cadence (§3.1).
@@ -418,7 +421,7 @@ def midtask_reminder_after_tool(store: EvidenceStore, hook_input: dict[str, Any]
     midtask_reminder_save_state(store, session_id, state)
     if not context:
         return None
-    injection = injection_payload(result.memories, "midtask")
+    injection = injection_payload(injected_memories, "midtask")
     if injection:
         # Feedback contract (plan 20261005 §5.2): dedicated event kind; the
         # upload path anchors it to the next assistant message. v1 records
@@ -430,7 +433,7 @@ def midtask_reminder_after_tool(store: EvidenceStore, hook_input: dict[str, Any]
             "additionalContext": context,
         },
     }
-    banner = recall_banner(result.memories, heading_hint="for your current step")
+    banner = recall_banner(injected_memories, heading_hint="for your current step")
     if banner:
         output["systemMessage"] = banner
     return output

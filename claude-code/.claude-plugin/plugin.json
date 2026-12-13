@@ -1,6 +1,6 @@
 {
   "name": "neatmem",
-  "version": "0.6.3",
+  "version": "0.6.4",
   "description": "Cross-session memory for coding agents, backed by a local NeatMem server.",
   "author": {
     "name": "NeatMem"
@@ -30,11 +30,9 @@
     },
     "top_k": {
       "type": "number",
-      "title": "Manual search results",
-      "description": "Maximum number of memories returned when Claude runs another search after the automatic first search.",
-      "default": 3,
+      "title": "User search override",
+      "description": "Optional maximum number of memories for user searches. Leave unset to use the server default.",
       "min": 1,
-      "max": 20,
       "required": false
     },
     "max_context_chars": {

@@ -32,6 +32,7 @@ For offline embedded-to-server export/import with full point vectors, see
 | `DEDUP_DETECTOR` | no | `listwise_multitarget` | How duplicates are detected: `listwise` (one LLM call judges the whole candidate batch), `listwise_multitarget` (same single call, but judges each candidate independently so one write can update several existing memories), or `pointwise` (per-pair three-way classification) |
 | `ENABLE_BM25` | no | `true` | Enable BM25 sparse search signal |
 | `ENABLE_ENTITY` | no | `false` | Enable entity extraction and boosting |
+| `SEARCH_TOP_K` | no | `20` | Default number of memories returned by a search when the request omits `top_k`; an explicit request value overrides it |
 | `ENABLE_GRAPH` | no | `false` | Enable graph memory (KuzuDB entity-relation storage). Graph hooks are no-op when disabled |
 | `KUZU_DB_PATH` | conditional | - | KuzuDB database file path. Required when `ENABLE_GRAPH=true` |
 | `GRAPH_THRESHOLD` | no | `0.7` | Entity match threshold for graph retrieval |

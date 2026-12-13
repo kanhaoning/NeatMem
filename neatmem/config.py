@@ -132,6 +132,8 @@ QDRANT_PORT = int(os.environ.get("QDRANT_PORT", "6333"))
 QDRANT_PATH = os.environ.get("QDRANT_PATH") or os.path.join(NEATMEM_DIR, "qdrant")
 ENABLE_BM25 = os.environ.get("ENABLE_BM25", "true").lower() == "true"
 ENABLE_ENTITY = os.environ.get("ENABLE_ENTITY", "false").lower() == "true"
+# Default memory results per search; an explicit request top_k overrides it.
+SEARCH_TOP_K = int(os.environ.get("SEARCH_TOP_K", "20"))
 
 # --- 存储层构建（自研，向量存储仅支持 qdrant；对外 mem0-compatible API）---
 # SQLite path for memory-change history (ADD/UPDATE/DELETE events).

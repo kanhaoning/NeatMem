@@ -41,8 +41,7 @@ TOOL_SCHEMA = {
         "top_k": {
             "type": "integer",
             "minimum": 1,
-            "maximum": 20,
-            "description": "Maximum memories to return. Uses the configured default when omitted.",
+            "description": "Maximum memories to return. Uses the server default when omitted.",
         },
         "scope": {
             "type": "string",
@@ -90,9 +89,9 @@ def _validate_arguments(
 
     top_k = arguments.get("top_k")
     if top_k is not None and (
-        isinstance(top_k, bool) or not isinstance(top_k, int) or not 1 <= top_k <= 20
+        isinstance(top_k, bool) or not isinstance(top_k, int) or top_k < 1
     ):
-        raise ToolInputError("top_k must be an integer from 1 to 20.")
+        raise ToolInputError("top_k must be a positive integer.")
 
     scope = arguments.get("scope")
     if scope is not None and scope not in SEARCH_SCOPES:

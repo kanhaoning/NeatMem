@@ -30,7 +30,7 @@ from typing import Any, Iterable
 
 
 DEFAULT_API_URL = "http://127.0.0.1:8790"
-PLUGIN_VERSION = "0.6.3"
+PLUGIN_VERSION = "0.6.4"
 
 # Single-harness build (claude-code only). The multi-harness machinery
 # inherited from the mem0 fork (configure_harness / harness_config /
@@ -398,6 +398,22 @@ def _int_option(name: str, fallback: str, default: int) -> int:
         return default
 
 
+def user_search_top_k() -> int | None:
+    """Optional user-search override; None lets the server choose its default."""
+    raw = _plugin_option("top_k", "NEATMEM_CODE_USER_SEARCH_TOP_K")
+    if not raw:
+        raw = os.environ.get("NEATMEM_CODE_TOP_K", "").strip()
+    if not raw:
+        return None
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ValueError("User search top_k must be a positive integer") from exc
+    if value < 1:
+        raise ValueError("User search top_k must be a positive integer")
+    return value
+
+
 INJECT_TIMINGS = ("off", "first", "every")
 DEFAULT_INJECT_TIMING = "every"
 DEFAULT_MIN_QUERY_CHARS = 5
@@ -591,10 +607,14 @@ def midtask_reminder_token_threshold() -> int:
 
 def midtask_reminder_top_k() -> int:
     """Max memories per watermark-triggered injection (default 3)."""
-    override = os.environ.get("NEATMEM_CODE_MIDTASK_REMINDER_TOP_K", "").strip()
+    override = os.environ.get(
+        "NEATMEM_CODE_MIDTASK_REMINDER_SEARCH_TOP_K", ""
+    ).strip()
+    if not override:
+        override = os.environ.get("NEATMEM_CODE_MIDTASK_REMINDER_TOP_K", "").strip()
     if override:
         try:
-            return min(max(int(override), 1), 20)
+            return max(int(override), 1)
         except ValueError:
             pass
     return DEFAULT_MIDTASK_REMINDER_TOP_K
@@ -2484,17 +2504,13 @@ def search_memories(
         else 0
     )
 
-    result_limit = min(
-        max(
-            top_k
-            if top_k is not None
-            else _int_option("top_k", "NEATMEM_CODE_TOP_K", 3),
-            1,
-        ),
-        20,
-    )
-    # Over-fetch so the delay filter cannot starve the result set.
-    request_limit = min(result_limit * 2, 20) if delay_seconds > 0 else result_limit
+    effective_top_k = top_k if top_k is not None else user_search_top_k()
+    if effective_top_k is not None and (
+        isinstance(effective_top_k, bool)
+        or not isinstance(effective_top_k, int)
+        or effective_top_k < 1
+    ):
+        raise ValueError("top_k must be a positive integer")
     user, project = _scope_value(user_id()), _scope_value(repo.project_id)
     if not user or not project:
         return MemorySearchResult(False, 0, 0, [])
@@ -2504,8 +2520,9 @@ def search_memories(
     payload = {
         "query": query,
         "filters": filters,
-        "top_k": request_limit,
     }
+    if effective_top_k is not None:
+        payload["top_k"] = effective_top_k
     # Optional min semantic score gate (server filters at the fusion stage,
     # pre-top_k/rerank). Omitted entirely when unset so default behavior is
     # byte-identical to before this parameter existed.
@@ -2528,7 +2545,7 @@ def search_memories(
         )
         memories = [
             memory for memory in memories if isinstance(memory, dict)
-        ][:request_limit]
+        ]
         suppressed_count = 0
         if delay_seconds > 0:
             memories, suppressed_count = _apply_recent_memory_delay(
@@ -2536,12 +2553,10 @@ def search_memories(
             )
         if track_session:
             returned_memories = store.unseen(session_id, repo.identity, memories)
-            store.mark_injected(session_id, repo.identity, returned_memories)
             already_shown_count = len(memories) - len(returned_memories)
         else:
             returned_memories = memories
             already_shown_count = 0
-        returned_memories = returned_memories[:result_limit]
         elapsed = (time.perf_counter() - started) * 1000
         if track_session:
             store.operation(
@@ -2585,12 +2600,13 @@ def memory_single_line(memory: dict[str, Any]) -> str:
     ).strip()
 
 
-def format_context(
+def select_context(
     memories: list[dict[str, Any]],
     heading: str = "Relevant repository memories:",
-) -> str:
+) -> tuple[str, list[dict[str, Any]]]:
+    """Render context and return the memories actually included in it."""
     if not memories:
-        return ""
+        return "", []
     limit = min(
         max(
             _int_option(
@@ -2603,6 +2619,7 @@ def format_context(
         10000,
     )
     lines = [heading] if heading else []
+    selected = []
     for memory in memories:
         text = memory_single_line(memory)
         if not text:
@@ -2620,6 +2637,7 @@ def format_context(
         candidate = "\n".join([*lines, entry])
         if len(candidate) <= limit:
             lines.append(entry)
+            selected.append(memory)
             continue
         if not lines or (heading and len(lines) == 1):
             prefix = f"{number}. "
@@ -2633,9 +2651,20 @@ def format_context(
             )
             if available > 0:
                 lines.append(prefix + text[:available].rstrip() + suffix)
+                selected.append(memory)
         break
     minimum_lines = 2 if heading else 1
-    return "\n".join(lines) if len(lines) >= minimum_lines else ""
+    if len(lines) < minimum_lines:
+        return "", []
+    return "\n".join(lines), selected
+
+
+def format_context(
+    memories: list[dict[str, Any]],
+    heading: str = "Relevant repository memories:",
+) -> str:
+    context, _ = select_context(memories, heading)
+    return context
 
 
 DEFAULT_RECALL_BANNER = True

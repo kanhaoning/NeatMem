@@ -83,7 +83,7 @@ class MemoryClient:
         host: Optional[str] = None,
         org_id: Optional[str] = None,
         project_id: Optional[str] = None,
-        timeout: float = 300.0,
+        timeout: float = 1200.0,
     ):
         if org_id is not None or project_id is not None:
             raise NotImplementedError(
